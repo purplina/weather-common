@@ -1,0 +1,65 @@
+name: Pobierz prognozę
+
+on:
+  schedule:
+    # UTC; minuta :17, bo o pełnych godzinach GitHub opóźnia uruchomienia.
+    - cron: '17 6,14,22 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency: fetch
+
+env:
+  # Serwisy budowane po każdej nowej prognozie.
+  CONSUMERS: purplina/fishing-forecast purplina/biomet
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Pobierz prognozę
+        run: python scripts/fetch.py --output out
+
+      - name: Opublikuj na gałęzi data (zawsze jeden commit)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add weather.json grid.json
+          git commit -q -m "Prognoza $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      - name: Powiadom serwisy
+        env:
+          # PAT z prawem zapisu (Contents) do repozytoriów z CONSUMERS.
+          GH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+        run: |
+          failed=0
+          for repo in $CONSUMERS; do
+            if gh api "repos/$repo/dispatches" -f event_type=weather-updated; then
+              echo "Powiadomiono $repo"
+            else
+              echo "::error::Nie udało się powiadomić $repo"
+              failed=1
+            fi
+          done
+          exit $failed
+
+      # GitHub wyłącza cron w publicznym repo po 60 dniach bez aktywności.
+      - name: Podtrzymaj harmonogram
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable fetch.yml --repo "$GITHUB_REPOSITORY"
